@@ -13,6 +13,8 @@ import { User } from '../users/user.entity';
 import { Workspace } from '../workspaces/workspace.entity';
 import { RefreshToken } from './refresh-token.entity';
 import { PasswordResetToken } from './password-reset-token.entity';
+import { RedisModule } from '@nestjs-modules/ioredis';
+
 
 @Module({
   imports: [
@@ -35,6 +37,7 @@ import { PasswordResetToken } from './password-reset-token.entity';
       RefreshToken,
       PasswordResetToken,
     ]),
+    RedisModule,
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy, GoogleStrategy],

@@ -16,25 +16,31 @@ import { RefreshToken } from './refresh-token.entity';
 import { PasswordResetToken } from './password-reset-token.entity';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import { InjectRedis } from '@nestjs-modules/ioredis';
+import Redis from 'ioredis';
+import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
 export class AuthService {
   constructor(
     @InjectRepository(User)
-    private userRepository: Repository<User>,
+  private userRepository: Repository<User>,
 
-    @InjectRepository(Workspace)
-    private workspaceRepository: Repository<Workspace>,
+  @InjectRepository(Workspace)
+  private workspaceRepository: Repository<Workspace>,
 
-    @InjectRepository(RefreshToken)
-    private refreshTokenRepository: Repository<RefreshToken>,
+  @InjectRepository(RefreshToken)
+  private refreshTokenRepository: Repository<RefreshToken>,
 
-    @InjectRepository(PasswordResetToken)
-    private passwordResetTokenRepository: Repository<PasswordResetToken>,
+  @InjectRepository(PasswordResetToken)
+  private passwordResetTokenRepository: Repository<PasswordResetToken>,
 
-    private jwtService: JwtService,
-    private configService: ConfigService,
-    private dataSource: DataSource,
+  @InjectRedis()
+  private readonly redis: Redis,
+
+  private jwtService: JwtService,
+  private configService: ConfigService,
+  private dataSource: DataSource,
   ) {}
 
   // ── Helpers ────────────────────────────────────────────────────────────
@@ -70,6 +76,27 @@ export class AuthService {
 
     return { accessToken, refreshToken };
   }
+    private resolveRedirectIntent(user: User): string {
+  // Invited agent — has a workspace but didn't register themselves
+  // They were created by UsersService.acceptInvite()
+  // Their workspace exists and is active — send straight to dashboard
+  if (user.workspaceId && user.workspace?.isActive && user.role !== 'admin') {
+    return 'dashboard';
+  }
+
+  // Admin with a fully set up active workspace
+  if (user.workspaceId && user.workspace?.isActive) {
+    return 'dashboard';
+  }
+
+  // Admin with a workspace but not yet active (billing pending)
+  if (user.workspaceId && !user.workspace?.isActive) {
+    return 'onboarding_billing';
+  }
+
+  // No workspace at all
+  return 'onboarding_company';
+}
 
   // ── Register ───────────────────────────────────────────────────────────
   // Creates user account only — workspace is created separately in onboarding
@@ -133,23 +160,24 @@ export class AuthService {
 
     const tokens = await this.generateTokens(user, user.workspace ?? undefined);
 
-    return {
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-      },
-      workspace: user.workspace
-        ? {
-            id: user.workspace.id,
-            name: user.workspace.name,
-            slug: user.workspace.slug,
-            isActive: user.workspace.isActive,
-          }
-        : null,
-      ...tokens,
-    };
+   return {
+  user: {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+  },
+  workspace: user.workspace
+    ? {
+        id: user.workspace.id,
+        name: user.workspace.name,
+        slug: user.workspace.slug,
+        isActive: user.workspace.isActive,
+      }
+    : null,
+  ...tokens,
+  redirectIntent: this.resolveRedirectIntent(user),
+};
   }
 
   // ── Refresh Token ──────────────────────────────────────────────────────
@@ -274,44 +302,96 @@ export class AuthService {
 
   // ── Google OAuth ───────────────────────────────────────────────────────
 
+
+
+
   async googleAuth(googleUser: {
-    googleId: string;
-    email: string;
-    name: string;
-    avatarUrl?: string;
-  }) {
-    let user = await this.userRepository.findOne({
-      where: { email: googleUser.email },
-      relations: { workspace: true },
-    });
+  googleId: string;
+  email: string;
+  name: string;
+  avatarUrl?: string;
+}) {
+  let user = await this.userRepository.findOne({
+    where: { email: googleUser.email },
+    relations: { workspace: true },
+  });
 
-    if (user) {
-      if (!user.googleId) {
-        await this.userRepository.update(user.id, {
-          googleId: googleUser.googleId,
-        });
-      }
-
+  if (user) {
+    // Link Google ID if not already linked
+    if (!user.googleId) {
       await this.userRepository.update(user.id, {
-        lastActiveAt: new Date(),
+        googleId: googleUser.googleId,
       });
-
-      return this.generateTokens(user, user.workspace ?? undefined);
     }
 
-    // New Google user — account only, workspace created in onboarding
-    const newUser = this.userRepository.create({
-      name: googleUser.name,
-      email: googleUser.email,
-      googleId: googleUser.googleId,
-      avatarUrl: googleUser.avatarUrl,
-      passwordHash: '',
-      role: 'admin',
-      isActive: true,
+    await this.userRepository.update(user.id, {
+      lastActiveAt: new Date(),
     });
 
-    const savedUser = await this.userRepository.save(newUser);
+    const tokens = await this.generateTokens(user, user.workspace ?? undefined);
 
-    return this.generateTokens(savedUser);
+    return {
+      ...tokens,
+      redirectIntent: this.resolveRedirectIntent(user),
+    };
   }
+
+  // New user — account only, workspace created in onboarding
+  const newUser = this.userRepository.create({
+    name: googleUser.name,
+    email: googleUser.email,
+    googleId: googleUser.googleId,
+    avatarUrl: googleUser.avatarUrl,
+    passwordHash: '',
+    role: 'admin',
+    isActive: true,
+  });
+
+  const savedUser = await this.userRepository.save(newUser);
+  const tokens = await this.generateTokens(savedUser);
+
+  return {
+    ...tokens,
+    redirectIntent: 'onboarding_company',
+  };
+}
+
+  // ── Generate One-Time Google Auth Code ─────────────────────────────────
+// Stores tokens in Redis for 60 seconds under a random code.
+// The frontend exchanges this code for real tokens via POST /auth/google/exchange.
+
+async generateGoogleAuthCode(payload: {
+  accessToken: string;
+  refreshToken: string;
+  redirectIntent: string;
+}): Promise<string> {
+  const code = uuidv4().replace(/-/g, '');
+  await this.redis.set(
+    `google_auth_code:${code}`,
+    JSON.stringify(payload),
+    'EX',
+    60,
+  );
+  return code;
+}
+
+// ── Exchange One-Time Code for Real Tokens ──────────────────────────────
+
+async exchangeGoogleAuthCode(code: string): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  redirectIntent: string;
+}> {
+  const raw = await this.redis.get(`google_auth_code:${code}`);
+
+  if (!raw) {
+    throw new BadRequestException(
+      'Invalid or expired code. Please sign in with Google again.',
+    );
+  }
+
+  await this.redis.del(`google_auth_code:${code}`);
+
+  return JSON.parse(raw);
+}
 }

@@ -134,27 +134,47 @@ export class AuthController {
     // Passport handles the redirect automatically
   }
 
-  @Public()
-  @Get('google/callback')
-  @UseGuards(AuthGuard('google'))
-  @ApiOperation({ summary: 'Google OAuth callback' })
-  async googleCallback(
-    @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
-  ) {
-    const result = await this.authService.googleAuth(req.user as any);
+@Public()
+@Get('google/callback')
+@UseGuards(AuthGuard('google'))
+@ApiOperation({ summary: 'Google OAuth callback' })
+async googleCallback(
+  @Req() req: Request,
+  @Res() res: Response,
+) {
+  const result = await this.authService.googleAuth(req.user as any);
 
-    res.cookie('refresh_token', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+  const code = await this.authService.generateGoogleAuthCode({
+    accessToken: result.accessToken,
+    refreshToken: result.refreshToken,
+    redirectIntent: result.redirectIntent,
+  });
 
-    // Redirect to frontend onboarding after Google login
-    const frontendUrl = process.env.FRONTEND_URL ?? 'http://localhost:3001';
-    res.redirect(
-      `${frontendUrl}/onboarding/company?token=${result.accessToken}`,
-    );
-  }
+  const frontendUrl = process.env.FRONTEND_URL ?? 'http://localhost:3001';
+  return res.redirect(`${frontendUrl}/login?code=${code}`);
+}
+
+
+@Public()
+@Post('google/exchange')
+@HttpCode(HttpStatus.OK)
+@ApiOperation({ summary: 'Exchange one-time Google auth code for real tokens' })
+async exchangeGoogleCode(
+  @Body('code') code: string,
+  @Res({ passthrough: true }) res: Response,
+) {
+  const tokens = await this.authService.exchangeGoogleAuthCode(code);
+
+  res.cookie('refresh_token', tokens.refreshToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+
+  return {
+    accessToken: tokens.accessToken,
+    redirectIntent: tokens.redirectIntent,
+  };
+}
 }
