@@ -6,7 +6,7 @@ export const envValidationSchema = Joi.object({
     .valid('development', 'production', 'test')
     .default('development'),
   PORT: Joi.number().default(3000),
-  FRONTEND_URL: Joi.string().uri().required(),
+  
 
   // Database
   DATABASE_URL: Joi.string().required(),
@@ -48,4 +48,6 @@ WHATSAPP_TEMP_ACCESS_TOKEN: Joi.string().allow('').optional(),
 GOOGLE_CLIENT_ID: Joi.string().optional(),
 GOOGLE_CLIENT_SECRET: Joi.string().optional(),
 GOOGLE_CALLBACK_URL: Joi.string().optional(),
+FRONTEND_URL: Joi.string().uri().required(),
 });
+
