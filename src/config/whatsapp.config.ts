@@ -8,4 +8,5 @@ export default registerAs('whatsapp', () => ({
   graphUrl: `https://graph.facebook.com/${process.env.META_API_VERSION ?? 'v18.0'}`,
   defaultPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
   defaultAccessToken: process.env.WHATSAPP_TEMP_ACCESS_TOKEN,
+  embeddedSignupConfigId: process.env.WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID,
 }));

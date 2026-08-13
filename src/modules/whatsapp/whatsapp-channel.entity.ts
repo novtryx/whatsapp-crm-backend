@@ -54,4 +54,7 @@ export class WhatsAppChannel {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt!: Date;
+
+  @Column({ name: 'token_expires_at', type: 'timestamptz', nullable: true })
+tokenExpiresAt?: Date;
 }

@@ -17,6 +17,7 @@ import type { Request, Response } from 'express';
 import { WhatsAppService } from './whatsapp.service';
 import { WhatsAppWebhookService } from './whatsapp-webhook.service';
 import { ConnectChannelDto } from './dto/connect-channel.dto';
+import { EmbeddedSignupDto } from './dto/embedded-signup.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { JwtPayload } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -39,13 +40,13 @@ export class WhatsAppController {
     return this.whatsappService.findAll(user.workspaceId);
   }
 
-  // ── Connect a Channel ──────────────────────────────────────────────────
+  // ── Connect Channel (Manual Form) ──────────────────────────────────────
 
   @Post('channels')
   @Roles('admin')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Connect a WhatsApp channel using Meta credentials' })
+  @ApiOperation({ summary: 'Connect a WhatsApp channel manually using Meta credentials' })
   async connect(
     @CurrentUser() user: JwtPayload,
     @Body() dto: ConnectChannelDto,
@@ -53,7 +54,38 @@ export class WhatsAppController {
     return this.whatsappService.connect(user.workspaceId, dto);
   }
 
-  // ── Disconnect a Channel ────────────────────────────────────────────────
+  // ── Connect via Embedded Signup ────────────────────────────────────────
+
+  @Post('channels/embedded-signup')
+  @Roles('admin')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Connect WhatsApp channel via Facebook Embedded Signup popup' })
+  async connectViaEmbeddedSignup(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: EmbeddedSignupDto,
+  ) {
+    return this.whatsappService.connectViaEmbeddedSignup(
+      user.workspaceId,
+      dto.code,
+    );
+  }
+
+  // ── Refresh Token ──────────────────────────────────────────────────────
+
+  @Post('channels/:id/refresh-token')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Refresh WhatsApp channel access token before it expires' })
+  async refreshToken(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+  ) {
+    return this.whatsappService.refreshToken(id, user.workspaceId);
+  }
+
+  // ── Disconnect Channel ──────────────────────────────────────────────────
 
   @Delete('channels/:id')
   @Roles('admin')
@@ -79,7 +111,6 @@ export class WhatsAppController {
     @Res() res: Response,
   ) {
     const isValid = this.whatsappService.verifyWebhookSubscription(mode, token);
-
     if (isValid) {
       res.status(200).send(challenge);
     } else {
@@ -87,7 +118,7 @@ export class WhatsAppController {
     }
   }
 
-  // ── Webhook Receiver (POST — inbound messages/status) ───────────────────
+  // ── Webhook Receiver (POST) ─────────────────────────────────────────────
 
   @Public()
   @Post('webhook')
@@ -99,18 +130,13 @@ export class WhatsAppController {
     @Body() body: any,
   ) {
     const rawBody = (req as any).rawBody?.toString('utf8') ?? '';
-
-    const isValid = this.whatsappService.verifyWebhookSignature(
-      rawBody,
-      signature,
-    );
+    const isValid = this.whatsappService.verifyWebhookSignature(rawBody, signature);
 
     if (!isValid) {
       return { received: false, error: 'Invalid signature' };
     }
 
     await this.webhookService.processWebhook(body);
-
     return { received: true };
   }
 }

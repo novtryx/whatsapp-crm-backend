@@ -8,7 +8,7 @@ import {
   MessageBody,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Logger, UnauthorizedException, Inject, forwardRef } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PresenceService } from './presence.service';
@@ -39,6 +39,8 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private jwtService: JwtService,
     private configService: ConfigService,
     private presenceService: PresenceService,
+
+    @Inject(forwardRef(() => ConversationsService))
     private conversationsService: ConversationsService,
   ) {}
 
@@ -96,7 +98,7 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   // ── Client → Server: Send Message ─────────────────────────────────────
 
-  @SubscribeMessage('message:send')
+ @SubscribeMessage('message:send')
   async handleMessageSend(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() payload: { conversationId: string; body: string },
@@ -104,6 +106,9 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
     try {
       const { userId, workspaceId } = client.data;
 
+      // ConversationsService.sendMessage() dispatches to the WhatsApp Cloud
+      // API and broadcasts 'message:new' / 'conversation:updated' itself —
+      // no need to emit again here (that would double the message in the UI).
       const message = await this.conversationsService.sendMessage(
         workspaceId,
         payload.conversationId,
@@ -111,19 +116,12 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
         { body: payload.body, type: 'text' },
       );
 
-      // Broadcast to everyone in the workspace, including sender's other tabs
-      this.server.to(`workspace:${workspaceId}`).emit('message:new', {
-        conversationId: payload.conversationId,
-        message,
-      });
-
       return { messageId: message.id, status: message.status };
     } catch (error) {
       this.logger.error(`message:send failed: ${(error as Error).message}`);
       return { error: (error as Error).message };
     }
   }
-
   // ── Client → Server: Mark Conversation Read ────────────────────────────
 
   @SubscribeMessage('conversation:read')

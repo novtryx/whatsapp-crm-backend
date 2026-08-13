@@ -17,16 +17,16 @@ import { RedisModule } from '@nestjs-modules/ioredis';
 import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
 
 
-import { InboxGateway } from './gateway/inbox.gateway';
-import { PresenceService } from './gateway/presence.service';
+// import { InboxGateway } from './gateway/inbox.gateway';
+// import { PresenceService } from './gateway/presence.service';
 
 // Config factories
 import databaseConfig from './config/database.config';
 import jwtConfig from './config/jwt.config';
 import redisConfig from './config/redis.config';
 import whatsappConfig from './config/whatsapp.config';
-import storageConfig from './config/storage.config';
-
+import storageConfig from './config/storage.config'; 
+ 
 // Env validation
 import { envValidationSchema } from './config/env.validation';
 
@@ -42,6 +42,7 @@ import { TenantInterceptor } from './common/interceptors/tenant.interceptor';
 // Filter
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { JwtModule } from '@nestjs/jwt';
+import { GatewayModule } from './gateway/gateway.module';
 
 
 
@@ -130,6 +131,7 @@ import { JwtModule } from '@nestjs/jwt';
     ConversationsModule,
     AnalyticsModule,
 WhatsAppModule,
+GatewayModule,
   ],
 
   providers: [
@@ -145,8 +147,8 @@ WhatsAppModule,
     // Exception filter
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
 
-    InboxGateway,
-  PresenceService,
+  //   InboxGateway,
+  // PresenceService,
   ],
 })
 export class AppModule {}

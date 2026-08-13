@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
 import { Conversation } from './conversation.entity';
@@ -6,15 +6,27 @@ import { Message } from './message.entity';
 import { SendMessageDto } from './dto/send-message.dto';
 import { ConversationsQueryDto } from './dto/conversations-query.dto';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { WhatsAppService } from '../whatsapp/whatsapp.service';
+import { InboxGateway } from '../../gateway/inbox.gateway';
 
 @Injectable()
 export class ConversationsService {
+  private readonly logger = new Logger(ConversationsService.name);
+
   constructor(
     @InjectRepository(Conversation)
     private conversationRepository: Repository<Conversation>,
 
     @InjectRepository(Message)
     private messageRepository: Repository<Message>,
+
+    private whatsappService: WhatsAppService,
+
+    // InboxGateway comes from the @Global() GatewayModule — injectable here
+    // without ConversationsModule importing GatewayModule (see whatsapp.module.ts
+    // for why that import is deliberately avoided).
+    @Inject(forwardRef(() => InboxGateway))
+    private inboxGateway: InboxGateway,
   ) {}
 
   // ── List Conversations (Inbox) ─────────────────────────────────────────
@@ -42,7 +54,37 @@ export class ConversationsService {
       skip: query.skip,
     });
 
-    return paginate(items, total, query);
+    // The Conversation entity doesn't denormalize the last message body, and
+    // the inbox list UI needs a preview snippet per row — fetch the single
+    // most recent message per conversation in one query rather than N+1.
+    const conversationIds = items.map((c) => c.id);
+    let previewByConversationId: Record<string, Message> = {};
+
+    if (conversationIds.length) {
+      const previews = await this.messageRepository
+        .createQueryBuilder('message')
+        .distinctOn(['message.conversation_id'])
+        .where('message.conversation_id IN (:...ids)', { ids: conversationIds })
+        .orderBy('message.conversation_id')
+        .addOrderBy('message.sent_at', 'DESC')
+        .getMany();
+
+      previewByConversationId = Object.fromEntries(
+        previews.map((m) => [m.conversationId, m]),
+      );
+    }
+
+    const itemsWithPreview = items.map((c) => ({
+      ...c,
+      lastMessagePreview: previewByConversationId[c.id]
+        ? {
+            body: previewByConversationId[c.id].body,
+            direction: previewByConversationId[c.id].direction,
+          }
+        : null,
+    }));
+
+    return paginate(itemsWithPreview, total, query);
   }
 
   // ── Get Single Conversation with Messages ──────────────────────────────
@@ -96,7 +138,9 @@ export class ConversationsService {
   }
 
   // ── Send Outbound Message ──────────────────────────────────────────────
-  // The WhatsApp module will hook in here to actually dispatch to Meta Cloud API.
+  // Saves the message, dispatches it to Meta's Cloud API via WhatsAppService,
+  // then broadcasts the result over the /inbox WebSocket so every connected
+  // agent (including the sender's other tabs) sees it immediately.
 
   async sendMessage(
     workspaceId: string,
@@ -106,32 +150,77 @@ export class ConversationsService {
   ) {
     const conversation = await this.conversationRepository.findOne({
       where: { id: conversationId, workspaceId },
+      relations: { lead: true },
     });
 
     if (!conversation) {
       throw new NotFoundException('Conversation not found');
     }
 
-    const message = this.messageRepository.create({
-      conversationId,
-      workspaceId,
-      sentById: senderId,
-      direction: 'outbound',
-      type: dto.type ?? 'text',
-      body: dto.body,
-      mediaUrl: dto.mediaUrl,
-      status: 'sent',
-      sentAt: new Date(),
-    });
+    let message = await this.messageRepository.save(
+      this.messageRepository.create({
+        conversationId,
+        workspaceId,
+        sentById: senderId,
+        direction: 'outbound',
+        type: dto.type ?? 'text',
+        body: dto.body,
+        mediaUrl: dto.mediaUrl,
+        status: 'sent',
+        sentAt: new Date(),
+      }),
+    );
 
-    const savedMessage = await this.messageRepository.save(message);
+    // Dispatch to the WhatsApp Cloud API. A failure here shouldn't blow up
+    // the request — the message is already saved, so we mark it 'failed'
+    // and let the agent see/retry it, same as WhatsApp's own web client.
+    try {
+      if (!conversation.lead?.phone) {
+        throw new Error('This lead has no phone number on file');
+      }
+
+      // getActiveChannel() (unlike findAll()) returns the raw entity
+      // including accessToken, which we need server-side to call Meta.
+      const channel = await this.whatsappService.getActiveChannel(workspaceId);
+
+      if (!channel?.accessToken || !channel?.phoneNumberId) {
+        throw new Error('No connected WhatsApp channel for this workspace');
+      }
+
+      const { waMessageId } = await this.whatsappService.sendMessage({
+        to: conversation.lead.phone,
+        body: dto.body,
+        phoneNumberId: channel.phoneNumberId,
+        accessToken: channel.accessToken,
+      });
+
+      await this.messageRepository.update(message.id, { waMessageId });
+      message = { ...message, waMessageId };
+    } catch (error) {
+      const errorMessage = (error as Error).message ?? 'Unknown error';
+      this.logger.warn(
+        `WhatsApp dispatch failed for message ${message.id}: ${errorMessage}`,
+      );
+      await this.messageRepository.update(message.id, {
+        status: 'failed',
+        errorCode: errorMessage.slice(0, 255),
+      });
+      message = { ...message, status: 'failed', errorCode: errorMessage };
+    }
 
     await this.conversationRepository.update(conversationId, {
-      lastMessageAt: new Date(),
+      lastMessageAt: message.sentAt,
       isAwaitingReply: true,
     });
 
-    return savedMessage;
+    this.inboxGateway.emitNewMessage(workspaceId, conversationId, message);
+    this.inboxGateway.emitConversationUpdated(workspaceId, {
+      id: conversationId,
+      lastMessageAt: message.sentAt,
+      isAwaitingReply: true,
+    });
+
+    return message;
   }
 
   // ── Assign Agent to Conversation ───────────────────────────────────────
@@ -149,7 +238,9 @@ export class ConversationsService {
       assignedAgentId: agentId,
     });
 
-    return this.findOne(workspaceId, conversationId);
+    const updated = await this.findOne(workspaceId, conversationId);
+    this.inboxGateway.emitConversationUpdated(workspaceId, updated);
+    return updated;
   }
 
   // ── Update Conversation Status ─────────────────────────────────────────
@@ -167,7 +258,9 @@ export class ConversationsService {
       status: status as Conversation['status'],
     });
 
-    return this.findOne(workspaceId, conversationId);
+    const updated = await this.findOne(workspaceId, conversationId);
+    this.inboxGateway.emitConversationUpdated(workspaceId, updated);
+    return updated;
   }
 
   // ── Mark as Read ────────────────────────────────────────────────────────
@@ -182,6 +275,11 @@ export class ConversationsService {
     }
 
     await this.conversationRepository.update(conversationId, {
+      unreadCount: 0,
+    });
+
+    this.inboxGateway.emitConversationUpdated(workspaceId, {
+      id: conversationId,
       unreadCount: 0,
     });
 

@@ -21,12 +21,15 @@ export const envValidationSchema = Joi.object({
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('30d'),
 
   // WhatsApp
-  META_APP_ID: Joi.string().allow('').optional(),
+ // WhatsApp / Meta
+META_APP_ID: Joi.string().allow('').optional(),
 META_APP_SECRET: Joi.string().allow('').optional(),
 META_WEBHOOK_VERIFY_TOKEN: Joi.string().allow('').optional(),
 META_API_VERSION: Joi.string().default('v18.0'),
 WHATSAPP_PHONE_NUMBER_ID: Joi.string().allow('').optional(),
 WHATSAPP_TEMP_ACCESS_TOKEN: Joi.string().allow('').optional(),
+WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID: Joi.string().allow('').optional(),
+
   // Storage
   CLOUDINARY_CLOUD_NAME: Joi.string().allow('').optional(),
   CLOUDINARY_API_KEY: Joi.string().allow('').optional(),
